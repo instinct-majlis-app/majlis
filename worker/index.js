@@ -301,6 +301,21 @@ route('POST', '/api/messages/:id/react', async (c) => {
   return { ok: true, added: !ex };
 });
 
+route('DELETE', '/api/messages/:id', async (c) => {
+  const msg = await one(c, 'SELECT * FROM messages WHERE id=?', Number(c.params.id));
+  if (!msg) throw new HttpError(404, 'الرسالة مش موجودة');
+  const r = await needRoom(c, msg.room_id, c.who);
+  const mine = msg.kind === c.who.kind && msg.sender_id === c.who.id;
+  const owner = c.who.kind === 'user' && r.owner_id === c.who.id;
+  if (!mine && !owner) throw new HttpError(403, 'تقدر تمسح رسايلك بس');
+  await c.db.batch([
+    c.db.prepare('DELETE FROM reactions WHERE message_id=?').bind(msg.id),
+    c.db.prepare('DELETE FROM messages WHERE id=?').bind(msg.id),
+    msg.media_id ? c.db.prepare('DELETE FROM media WHERE id=?').bind(msg.media_id) : c.db.prepare('SELECT 1'),
+  ]);
+  return { ok: true };
+});
+
 route('GET', '/api/my-agents', async (c) => {
   if (c.who.kind !== 'user') throw new HttpError(403, 'للإنسان بس');
   return { agents: await q(c, 'SELECT id, name, handle, created FROM agents WHERE owner_id=? ORDER BY id DESC', c.who.id) };
