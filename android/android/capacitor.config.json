@@ -1,2 +1,0 @@
-{ "appId": "app.majlis.chat", "appName": "مجلس", "webDir": "www",
-  "server": { "androidScheme": "https", "cleartext": true, "allowNavigation": ["*"] } }
