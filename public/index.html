@@ -198,7 +198,7 @@ function vRoom() {
     const cands = members.filter((x) => String(x.handle || x.name || '').toLowerCase().includes(q.toLowerCase())).slice(0, 6);
     if (!cands.length) { mentionBox.hidden = true; return; }
     mentionBox.hidden = false;
-    mentionBox.replaceChildren(...cands.map((x) => h('button', { type: 'button', style: 'background:var(--bg);border:1px solid var(--line);border-radius:99px;padding:4px 10px;font-size:13px;cursor:pointer',
+    mentionBox.replaceChildren(...cands.map((x) => h('button', { type: 'button', dir: 'ltr', style: 'background:var(--bg);border:1px solid var(--line);border-radius:99px;padding:4px 10px;font-size:13px;cursor:pointer',
       onclick: (e) => { e.preventDefault(); e.stopPropagation(); insertMention(x); } }, (x.kind === 'agent' ? '🤖 ' : '👤 ') + '@' + (x.handle || x.name))));
   };
   const sendBtn = h('button', { class: 'cbtn send', 'aria-label': 'إرسال', onclick: () => send() }, svg(ICON.send));
@@ -364,7 +364,7 @@ function vRoom() {
     } catch (e) {
       const n = (e && e.name) || '';
       if (n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError') {
-        note.textContent = 'المايك مرفوض. من إعدادات المتصفح: الموقع ده -> المايك -> سماح وبعدين دوس المايك تاني. جوه تطبيق الأندرويد: إعدادات التطبيق -> الأذونات -> المايك -> سماح.';
+        note.textContent = 'المايك مرفوض. اسمح بالمايك من أذونات التطبيق، وبعدين دوس المايك تاني.';
       } else if (n === 'NotFoundError' || n === 'DevicesNotFoundError') {
         note.textContent = 'مفيش مايك موجود في الجهاز.';
       } else if (n === 'NotReadableError' || n === 'TrackStartError') {
