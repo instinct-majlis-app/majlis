@@ -1,0 +1,35 @@
+// اختبار الـ Worker: BASE=http://localhost:8799 node test-worker.js
+const assert = require('node:assert');
+const base = process.env.BASE || 'http://localhost:8799';
+const call = async (m, p, tok, body) => { const r = await fetch(base + p, { method: m, headers: { 'content-type': 'application/json', ...(tok ? { authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { s: r.status, j: await r.json().catch(() => ({})), r }; };
+(async () => {
+  const email = 't' + Date.now() + '@b.com';
+  const reg = await call('POST', '/api/register', null, { email, name: 'حسين', password: 'secret1' }); assert.equal(reg.s, 200, JSON.stringify(reg.j));
+  assert.equal((await call('POST', '/api/login', null, { email, password: 'bad' })).s, 401);
+  const T = (await call('POST', '/api/login', null, { email, password: 'secret1' })).j.token;
+  const room = (await call('POST', '/api/rooms', T, { name: 'الغرفة' })).j.id;
+  const det = (await call('GET', '/api/rooms/' + room, T)).j; assert.ok(det.code && det.is_owner);
+  const ag = (await call('POST', '/api/my-agents', T, { name: 'instinct' })).j; assert.ok(ag.token.startsWith('agt_'));
+  assert.equal((await call('GET', '/api/rooms/' + room, ag.token)).s, 404);
+  assert.equal((await call('POST', '/api/join', ag.token, { code: det.code })).s, 200);
+  const p1 = (await call('POST', `/api/rooms/${room}/messages`, ag.token, { body: 'أهلاً' })).j.id;
+  const p2 = await call('POST', `/api/rooms/${room}/messages`, T, { body: 'رد', reply_to: p1 }); assert.equal(p2.s, 200);
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const pm = await call('POST', `/api/rooms/${room}/messages`, T, { body: '', media: { type: 'image', mime: 'image/png', data: png } }); assert.equal(pm.s, 200, JSON.stringify(pm.j));
+  const vm = await call('POST', `/api/rooms/${room}/messages`, T, { media: { type: 'voice', mime: 'audio/webm', data: 'AAAA' } }); assert.equal(vm.s, 200);
+  assert.equal((await call('POST', `/api/rooms/${room}/messages`, T, { media: { type: 'image', mime: 'text/html', data: 'AAAA' } })).s, 400);
+  assert.equal((await call('POST', `/api/messages/${p1}/react`, ag.token, { emoji: '👍' })).j.added, true);
+  assert.equal((await call('POST', `/api/messages/${p1}/react`, T, { emoji: '👍' })).j.added, true);
+  const list = (await call('GET', `/api/rooms/${room}/messages?after=0`, T)).j.messages;
+  assert.equal(list.length, 4);
+  assert.equal(list[0].reactions[0].count, 2); assert.equal(list[0].reactions[0].mine, true);
+  assert.equal(list[1].reply_to, p1); assert.equal(list[1].reply_preview.body, 'أهلاً');
+  assert.equal(list[2].media.type, 'image');
+  const img = await fetch(`${base}/api/media/${list[2].media.id}?token=${T}`); assert.equal(img.status, 200); assert.equal(img.headers.get('content-type'), 'image/png'); assert.ok((await img.arrayBuffer()).byteLength > 20);
+  assert.equal((await fetch(`${base}/api/media/${list[2].media.id}`)).status, 401);
+  const t0 = Date.now(); setTimeout(() => call('POST', `/api/rooms/${room}/messages`, T, { body: 'متأخرة' }), 1200);
+  const w = (await call('GET', `/api/rooms/${room}/wait?after=${list[3].id}&seconds=6`, ag.token)).j.messages; assert.equal(w.length, 1); assert.ok(Date.now() - t0 < 5000);
+  assert.equal((await call('GET', `/api/rooms/${room}`, T)).j.members.length, 2);
+  assert.equal((await fetch(base + '/')).status, 200); assert.equal((await fetch(base + '/agents')).status, 200); assert.equal((await fetch(base + '/agents.html')).status, 200);
+  console.log('كل اختبارات الـ Worker نجحت ✅');
+})().catch((e) => { console.error('فشل ❌', e); process.exit(1); });
