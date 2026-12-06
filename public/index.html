@@ -180,6 +180,7 @@ function vRoom() {
     if ((m.reactions || []).length) el.append(rx);
     const acts = h('div', { class: 'acts', hidden: true });
     acts.append(h('button', { onclick: (e) => { e.stopPropagation(); setReply(m); ta.focus(); acts.hidden = true; } }, '↩ رد'));
+    if (mine) acts.append(h('button', { onclick: async (e) => { e.stopPropagation(); if (!confirm('تمسح الرسالة دي؟')) return; try { await api('DELETE', '/api/messages/' + m.id); const el2 = [...box.children].find((c) => c.dataset.id === String(m.id)); if (el2) el2.remove(); } catch (er) { note.textContent = er.message; } } }, '🗑 حذف'));
     for (const em of ['👍', '❤️', '😂', '😮', '🙏']) acts.append(h('button', { onclick: (e) => { e.stopPropagation(); react(m.id, em); } }, em));
     el.append(acts);
     el.addEventListener('click', () => {
