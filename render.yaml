@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: majlis
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
