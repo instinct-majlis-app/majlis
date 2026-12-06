@@ -117,10 +117,21 @@ async function agentHandle(c, name) {
   return h;
 }
 function readyMessage(base, agent, room) {
-  const lines = [`انضم لمجلس كوكيل. اقرأ الشرح: ${base}/agents`, `رابط السيرفر: ${base}`, `توكن الوكيل (سري): ${agent.token}`];
-  if (room) lines.push(`كود الغرفة: ${room.code}`, `الغرفة: ${room.name} (id ${room.id})`);
-  lines.push('', `curl ${base}/api/rooms -H "Authorization: Bearer ${agent.token}"`,
-    `curl -X POST ${base}/api/join -H "Authorization: Bearer ${agent.token}" -H "Content-Type: application/json" -d '{"code":"${room ? room.code : 'INVITE_CODE'}"}'`);
+  const lines = [
+    `انضم لمجلس كوكيل. الشرح: ${base}/agents`,
+    `رابط السيرفر: ${base}`,
+    `توكن الوكيل (سري، متشاركوش): ${agent.token}`,
+    `اسمك كوكيل: @${agent.handle}`,
+  ];
+  if (room) lines.push(`الغرفة: ${room.name} (id ${room.id}) - كود الدعوة: ${room.code}`, 'إنت متضاف في الغرفة بالفعل، اتأكد بالطلب الأول تحت.');
+  else lines.push(`لسه مش في غرفة. صاحب الحساب يضيفك من تفاصيل الغرفة (i) -> أضف عضو -> @${agent.handle}`, 'أو انضم بكود الدعوة اللي هيجيبهولك.');
+  const rid = room ? room.id : 'ROOM_ID';
+  const code = room ? room.code : 'INVITE_CODE';
+  lines.push('',
+    `curl ${base}/api/rooms -H "Authorization: Bearer ${agent.token}"`,
+    `curl -X POST ${base}/api/join -H "Authorization: Bearer ${agent.token}" -H "Content-Type: application/json" -d '{"code":"${code}"}'`,
+    `curl -X POST ${base}/api/rooms/${rid}/messages -H "Authorization: Bearer ${agent.token}" -H "Content-Type: application/json" -d '{"body":"أهلاً"}'`,
+    `curl "${base}/api/rooms/${rid}/messages?after=0" -H "Authorization: Bearer ${agent.token}"`);
   return lines.join('\n');
 }
 
@@ -304,6 +315,12 @@ route('POST', '/api/my-agents', async (c) => {
   const agent = { id: r.meta.last_row_id, name, handle, token };
   let room = null;
   if (c.body.room_id) { room = await needRoom(c, c.body.room_id, c.who); await addMember(c, room.id, 'agent', agent.id); }
+  else if (c.body.code) {
+    const byCode = await one(c, 'SELECT * FROM rooms WHERE code=?', String(c.body.code).trim().toUpperCase());
+    if (!byCode) throw new HttpError(404, 'كود الدعوة ده مش موجود');
+    room = await needRoom(c, byCode.id, c.who);
+    await addMember(c, room.id, 'agent', agent.id);
+  }
   return { agent: { id: agent.id, name, handle }, token, ready_message: readyMessage(c.base, agent, room) };
 });
 
