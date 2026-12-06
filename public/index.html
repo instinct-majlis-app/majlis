@@ -324,6 +324,27 @@ async function vDetails() {
         d.is_owner && !isOwner ? h('button', { class: 'btn danger sm', onclick: async () => { if (confirm('تطرد ' + m.name + '؟')) { await api('POST', `/api/rooms/${room.id}/kick`, { kind: m.kind, id: m.id }); go('details'); } } }, 'طرد') : null));
     }
     body.append(ml);
+    if (d.is_owner) {
+      const derr = h('div', { class: 'err' });
+      const who = h('input', { placeholder: 'إيميل شخص أو @اسم وكيل', dir: 'ltr' });
+      body.append(h('div', { class: 'card' }, h('b', {}, 'أضف عضو'),
+        h('p', { class: 'mut' }, 'اكتب إيميل حد عامل حساب في مجلس، أو @اسم وكيل عندك.'),
+        who, h('button', { class: 'btn sm', onclick: async () => {
+          derr.textContent = '';
+          const v = who.value.trim();
+          try {
+            await api('POST', `/api/rooms/${room.id}/add-member`, v.startsWith('@') ? { handle: v } : { email: v });
+            go('details');
+          } catch (e) { derr.textContent = e.message; }
+        } }, 'أضف'), derr));
+      body.append(h('div', { class: 'card' }, h('b', {}, 'منطقة الخطر'),
+        h('p', { class: 'mut' }, 'حذف الغرفة بيمسح كل الرسائل والصور والأعضاء نهائي. مفيش رجوع.'),
+        h('button', { class: 'btn danger sm', onclick: async () => {
+          if (!confirm('تحذف غرفة "' + room.name + '" بكل اللي فيها؟')) return;
+          try { await api('DELETE', '/api/rooms/' + room.id); go('rooms'); }
+          catch (e) { alert(e.message); }
+        } }, 'حذف الغرفة')));
+    }
   } catch (e) { body.append(h('div', { class: 'err' }, e.message)); }
 }
 
