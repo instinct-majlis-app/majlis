@@ -109,13 +109,17 @@ async function members(c, room_id) {
 }
 async function decorate(c, who, rows) {
   if (!rows.length) return rows;
-  const ids = rows.map((r) => r.id), ph = ids.map(() => '?').join(',');
+  const CHUNK = 90; // D1 allows at most 100 bound parameters per query
+  const chunk = (arr) => { const out = []; for (let i = 0; i < arr.length; i += CHUNK) out.push(arr.slice(i, i + CHUNK)); return out; };
+  const ids = rows.map((r) => r.id);
   const rp = [...new Set(rows.filter((r) => r.reply_to).map((r) => r.reply_to))];
-  const stmts = [c.db.prepare(`SELECT message_id, kind, who_id, emoji FROM reactions WHERE message_id IN (${ph})`).bind(...ids)];
-  if (rp.length) stmts.push(c.db.prepare(`SELECT id, sender_name, body, media_type FROM messages WHERE id IN (${rp.map(() => '?').join(',')})`).bind(...rp));
+  const stmts = [];
+  for (const ch of chunk(ids)) stmts.push(c.db.prepare(`SELECT message_id, kind, who_id, emoji FROM reactions WHERE message_id IN (${ch.map(() => '?').join(',')})`).bind(...ch));
+  const nRx = stmts.length;
+  for (const ch of chunk(rp)) stmts.push(c.db.prepare(`SELECT id, sender_name, body, media_type FROM messages WHERE id IN (${ch.map(() => '?').join(',')})`).bind(...ch));
   const res = await c.db.batch(stmts);
-  const rx = res[0].results || [];
-  const prev = rp.length ? (res[1].results || []) : [];
+  const rx = res.slice(0, nRx).flatMap((r) => r.results || []);
+  const prev = res.slice(nRx).flatMap((r) => r.results || []);
   return rows.map((r) => {
     const by = {};
     for (const x of rx.filter((x) => x.message_id === r.id)) { const e = (by[x.emoji] ||= { emoji: x.emoji, count: 0, mine: false }); e.count++; if (x.kind === who.kind && x.who_id === who.id) e.mine = true; }
@@ -125,7 +129,14 @@ async function decorate(c, who, rows) {
       media: r.media_id ? { id: r.media_id, type: r.media_type } : null, reactions: Object.values(by) };
   });
 }
-const msgs = async (c, who, room_id, after, limit = 200) => decorate(c, who, await q(c, 'SELECT * FROM messages WHERE room_id=? AND id>? ORDER BY id ASC LIMIT ?', room_id, after, limit));
+// after=0 means "open the room": return the newest page, oldest-first, so the list
+// starts at the bottom and polling continues from the newest id.
+const msgs = async (c, who, room_id, after, limit = 200) => {
+  const rows = after
+    ? await q(c, 'SELECT * FROM messages WHERE room_id=? AND id>? ORDER BY id ASC LIMIT ?', room_id, after, limit)
+    : await q(c, 'SELECT * FROM (SELECT * FROM messages WHERE room_id=? ORDER BY id DESC LIMIT ?) ORDER BY id ASC', room_id, limit);
+  return decorate(c, who, rows);
+};
 
 const hits = new Map();
 function rateLimit(who) {
