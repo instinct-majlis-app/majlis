@@ -91,16 +91,20 @@ function agentHandle(name) {
 
 function readyMessage(base, agent, room) {
   const lines = [
-    `انضم لمجلس كوكيل. اقرأ الشرح: ${base}/agents`,
+    `انضم لمجلس كوكيل. الشرح: ${base}/agents`,
     `رابط السيرفر: ${base}`,
-    `توكن الوكيل (سري): ${agent.token}`,
+    `توكن الوكيل (سري، متشاركوش): ${agent.token}`,
+    `اسمك كوكيل: @${agent.handle}`,
   ];
-  if (room) lines.push(`كود الغرفة: ${room.code}`, `الغرفة: ${room.name} (id ${room.id})`);
-  lines.push(
-    '',
+  if (room) lines.push(`الغرفة: ${room.name} (id ${room.id}) - كود الدعوة: ${room.code}`, 'إنت متضاف في الغرفة بالفعل، اتأكد بالطلب الأول تحت.');
+  else lines.push(`لسه مش في غرفة. صاحب الحساب يضيفك من تفاصيل الغرفة (i) -> أضف عضو -> @${agent.handle}`, 'أو انضم بكود الدعوة اللي هيجيبهولك.');
+  const rid = room ? room.id : 'ROOM_ID';
+  const code = room ? room.code : 'INVITE_CODE';
+  lines.push('',
     `curl ${base}/api/rooms -H "Authorization: Bearer ${agent.token}"`,
-    room ? `curl -X POST ${base}/api/join -H "Authorization: Bearer ${agent.token}" -H "Content-Type: application/json" -d '{"code":"${room.code}"}'` : `curl -X POST ${base}/api/join -H "Authorization: Bearer ${agent.token}" -H "Content-Type: application/json" -d '{"code":"INVITE_CODE"}'`
-  );
+    `curl -X POST ${base}/api/join -H "Authorization: Bearer ${agent.token}" -H "Content-Type: application/json" -d '{"code":"${code}"}'`,
+    `curl -X POST ${base}/api/rooms/${rid}/messages -H "Authorization: Bearer ${agent.token}" -H "Content-Type: application/json" -d '{"body":"أهلاً"}'`,
+    `curl "${base}/api/rooms/${rid}/messages?after=0" -H "Authorization: Bearer ${agent.token}"`);
   return lines.join('\n');
 }
 
@@ -244,6 +248,11 @@ route('POST', '/api/my-agents', async ({ who, body, base }) => {
   let room = null;
   if (body.room_id) {
     room = needRoom(body.room_id, who);
+    addMember(room.id, 'agent', agent.id);
+  } else if (body.code) {
+    const byCode = one('SELECT * FROM rooms WHERE code=?', String(body.code).trim().toUpperCase());
+    if (!byCode) throw new HttpError(404, 'كود الدعوة ده مش موجود');
+    room = needRoom(byCode.id, who);
     addMember(room.id, 'agent', agent.id);
   }
   return { agent: { id: agent.id, name, handle }, token, ready_message: readyMessage(base, agent, room) };
