@@ -76,8 +76,8 @@ async function auth(c) {
   return { kind: 'user', id: u.id, name: u.name };
 }
 async function needRoom(c, id, who) {
-  const r = await one(c, 'SELECT * FROM rooms WHERE id=?', Number(id));
-  if (!r || !(await one(c, 'SELECT 1 x FROM members WHERE room_id=? AND kind=? AND member_id=?', r.id, who.kind, who.id))) throw new HttpError(404, 'الغرفة مش موجودة أو مش عضو فيها');
+  const r = await one(c, 'SELECT r.* FROM rooms r JOIN members m ON m.room_id=r.id WHERE r.id=? AND m.kind=? AND m.member_id=?', Number(id), who.kind, who.id);
+  if (!r) throw new HttpError(404, 'الغرفة مش موجودة أو مش عضو فيها');
   return r;
 }
 const addMember = (c, room_id, kind, id) => run(c, 'INSERT OR IGNORE INTO members(room_id,kind,member_id,joined) VALUES(?,?,?,?)', room_id, kind, id, now());
@@ -89,9 +89,12 @@ async function members(c, room_id) {
 async function decorate(c, who, rows) {
   if (!rows.length) return rows;
   const ids = rows.map((r) => r.id), ph = ids.map(() => '?').join(',');
-  const rx = await q(c, `SELECT message_id, kind, who_id, emoji FROM reactions WHERE message_id IN (${ph})`, ...ids);
-  const rp = rows.filter((r) => r.reply_to).map((r) => r.reply_to);
-  const prev = rp.length ? await q(c, `SELECT id, sender_name, body, media_type FROM messages WHERE id IN (${rp.map(() => '?').join(',')})`, ...rp) : [];
+  const rp = [...new Set(rows.filter((r) => r.reply_to).map((r) => r.reply_to))];
+  const stmts = [c.db.prepare(`SELECT message_id, kind, who_id, emoji FROM reactions WHERE message_id IN (${ph})`).bind(...ids)];
+  if (rp.length) stmts.push(c.db.prepare(`SELECT id, sender_name, body, media_type FROM messages WHERE id IN (${rp.map(() => '?').join(',')})`).bind(...rp));
+  const res = await c.db.batch(stmts);
+  const rx = res[0].results || [];
+  const prev = rp.length ? (res[1].results || []) : [];
   return rows.map((r) => {
     const by = {};
     for (const x of rx.filter((x) => x.message_id === r.id)) { const e = (by[x.emoji] ||= { emoji: x.emoji, count: 0, mine: false }); e.count++; if (x.kind === who.kind && x.who_id === who.id) e.mine = true; }
@@ -164,8 +167,14 @@ route('POST', '/api/login', async (c) => {
 route('GET', '/api/me', async ({ who }) => ({ kind: who.kind, id: who.id, name: who.name, handle: who.handle || null }));
 
 route('GET', '/api/rooms', async (c) => {
-  const rs = await q(c, 'SELECT r.* FROM rooms r JOIN members m ON m.room_id=r.id WHERE m.kind=? AND m.member_id=? ORDER BY r.id DESC', c.who.kind, c.who.id);
-  return { rooms: await Promise.all(rs.map((r) => roomView(c, r, c.who))) };
+  const rs = await q(c, `SELECT r.id, r.name, r.owner_id,
+      (SELECT sender_name FROM messages WHERE room_id=r.id ORDER BY id DESC LIMIT 1) AS last_sender,
+      (SELECT body FROM messages WHERE room_id=r.id ORDER BY id DESC LIMIT 1) AS last_body,
+      (SELECT media_type FROM messages WHERE room_id=r.id ORDER BY id DESC LIMIT 1) AS last_media,
+      (SELECT ts FROM messages WHERE room_id=r.id ORDER BY id DESC LIMIT 1) AS last_ts
+    FROM rooms r JOIN members m ON m.room_id=r.id WHERE m.kind=? AND m.member_id=? ORDER BY r.id DESC`, c.who.kind, c.who.id);
+  return { rooms: rs.map((r) => ({ id: r.id, name: r.name, owner: c.who.kind === 'user' && r.owner_id === c.who.id,
+    last_message: r.last_sender ? { sender_name: r.last_sender, body: r.last_body, media_type: r.last_media, ts: r.last_ts } : null })) };
 });
 
 route('POST', '/api/rooms', async (c) => {
@@ -266,8 +275,11 @@ route('POST', '/api/rooms/:id/messages', async (c) => {
     const p = await one(c, 'SELECT id FROM messages WHERE id=? AND room_id=?', Number(c.body.reply_to), r.id);
     if (p) reply_to = p.id;
   }
-  const res = await run(c, 'INSERT INTO messages(room_id,kind,sender_id,sender_name,body,ts,reply_to,media_id,media_type) VALUES(?,?,?,?,?,?,?,?,?)', r.id, c.who.kind, c.who.id, c.who.name, body, now(), reply_to, media_id, media_type);
-  return { id: res.meta.last_row_id };
+  const ts = now();
+  const res = await run(c, 'INSERT INTO messages(room_id,kind,sender_id,sender_name,body,ts,reply_to,media_id,media_type) VALUES(?,?,?,?,?,?,?,?,?)', r.id, c.who.kind, c.who.id, c.who.name, body, ts, reply_to, media_id, media_type);
+  const id = res.meta.last_row_id;
+  const [full] = await decorate(c, c.who, [{ id, kind: c.who.kind, sender_id: c.who.id, sender_name: c.who.name, body, ts, reply_to, media_id, media_type }]);
+  return full;
 });
 
 route('GET', '/api/rooms/:id/wait', async (c) => {
@@ -277,7 +289,7 @@ route('GET', '/api/rooms/:id/wait', async (c) => {
   for (;;) {
     const m = await msgs(c, c.who, r.id, after);
     if (m.length || now() >= end) return { messages: m };
-    await new Promise((res) => setTimeout(res, 1000));
+    await new Promise((res) => setTimeout(res, 400));
   }
 });
 
