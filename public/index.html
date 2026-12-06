@@ -102,6 +102,33 @@ function bar(title, back, ...actions) {
   return h('header', {}, back ? h('button', { class: 'ib', onclick: back, 'aria-label': 'رجوع' }, '→') : null, h('h1', {}, title), ...actions);
 }
 const mediaUrl = (id) => `/api/media/${id}?token=${encodeURIComponent(token || '')}`;
+function lightbox(src) {
+  const ov = h('div', { style: 'position:fixed;inset:0;background:rgba(0,0,0,.94);z-index:99;display:flex;align-items:center;justify-content:center;padding:12px' });
+  const img = h('img', { src, style: 'max-width:100%;max-height:100%;border-radius:8px;object-fit:contain' });
+  const shut = () => { ov.remove(); document.removeEventListener('keydown', esc); };
+  const esc = (e) => { if (e.key === 'Escape') shut(); };
+  const close = h('button', { 'aria-label': 'إغلاق الصورة', onclick: (e) => { e.stopPropagation(); shut(); },
+    style: 'position:absolute;top:14px;right:14px;left:auto;background:#fff;color:#111;border:0;border-radius:99px;width:46px;height:46px;font-size:24px;font-weight:700;line-height:1;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.5);z-index:2' }, '✕');
+  ov.append(img, close);
+  ov.addEventListener('click', (e) => { if (e.target !== img) shut(); });
+  document.addEventListener('keydown', esc);
+  document.body.append(ov);
+}
+function renderBody(text) {
+  const frag = document.createDocumentFragment();
+  const re = /@([^\s@]{1,40})/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) frag.append(document.createTextNode(text.slice(last, m.index)));
+    const sp = document.createElement('span');
+    sp.style.cssText = 'color:var(--ac);font-weight:700';
+    sp.textContent = m[0];
+    frag.append(sp);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+  return frag;
+}
 
 function vAuth() {
   const err = h('div', { class: 'err' });
@@ -149,6 +176,31 @@ function vRoom() {
   const ta = h('textarea', { placeholder: 'اكتب رسالة...', rows: 1, maxlength: 4000 });
   const repBar = h('div', { class: 'rep', hidden: true });
   const pv = h('div', { class: 'pv', hidden: true });
+  const mentionBox = h('div', { class: 'rep', hidden: true, style: 'flex-wrap:wrap' });
+  let members = [];
+  api('GET', '/api/rooms/' + room.id).then((d) => { members = d.members || []; }).catch(() => {});
+  const mentionToken = () => {
+    const v = ta.value.slice(0, ta.selectionStart == null ? ta.value.length : ta.selectionStart);
+    const m = v.match(/(^|\s)@([^\s@]*)$/);
+    return m ? m[2] : null;
+  };
+  const insertMention = (x) => {
+    const v = ta.value, pos = ta.selectionStart == null ? v.length : ta.selectionStart;
+    const head = v.slice(0, pos).replace(/@([^\s@]*)$/, '@' + (x.handle || String(x.name).split(' ')[0]) + ' ');
+    ta.value = head + v.slice(pos);
+    mentionBox.hidden = true;
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = head.length;
+  };
+  const updateMentions = () => {
+    const q = mentionToken();
+    if (q === null) { mentionBox.hidden = true; return; }
+    const cands = members.filter((x) => String(x.handle || x.name || '').toLowerCase().includes(q.toLowerCase())).slice(0, 6);
+    if (!cands.length) { mentionBox.hidden = true; return; }
+    mentionBox.hidden = false;
+    mentionBox.replaceChildren(...cands.map((x) => h('button', { type: 'button', style: 'background:var(--bg);border:1px solid var(--line);border-radius:99px;padding:4px 10px;font-size:13px;cursor:pointer',
+      onclick: (e) => { e.preventDefault(); e.stopPropagation(); insertMention(x); } }, (x.kind === 'agent' ? '🤖 ' : '👤 ') + '@' + (x.handle || x.name))));
+  };
   const sendBtn = h('button', { class: 'cbtn send', 'aria-label': 'إرسال', onclick: () => send() }, svg(ICON.send));
   const fileInput = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
   const clipBtn = h('button', { class: 'cbtn', 'aria-label': 'صور', onclick: () => fileInput.click() }, svg(ICON.clip));
@@ -171,8 +223,8 @@ function vRoom() {
     el.dataset.id = m.id;
     if (!mine) el.append(h('div', { class: 'n' }, (m.kind === 'agent' ? '🤖 ' : '') + m.sender_name));
     if (m.reply_preview) el.append(h('div', { class: 'q' }, h('b', {}, m.reply_preview.sender_name), m.reply_preview.body));
-    if (m.body) el.append(document.createTextNode(m.body));
-    if (m.media && m.media.type === 'image') el.append(h('img', { src: mediaUrl(m.media.id), alt: 'صورة', loading: 'lazy', onclick: (e) => { e.stopPropagation(); window.open(mediaUrl(m.media.id), '_blank'); } }));
+    if (m.body) el.append(renderBody(m.body));
+    if (m.media && m.media.type === 'image') el.append(h('img', { src: mediaUrl(m.media.id), alt: 'صورة', loading: 'lazy', onclick: (e) => { e.stopPropagation(); lightbox(mediaUrl(m.media.id)); } }));
     if (m.media && m.media.type === 'voice') el.append(h('audio', { controls: true, preload: 'none', src: mediaUrl(m.media.id), onclick: (e) => e.stopPropagation() }));
     el.append(h('div', { class: 't' }, hhmm(m.ts)));
     const rx = h('div', { class: 'rx' });
@@ -251,7 +303,7 @@ function vRoom() {
     } catch (e) { temps.forEach((t) => t.remove()); note.textContent = e.message; }
     sendBtn.disabled = false;
   };
-  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; });
+  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; updateMentions(); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 720) { e.preventDefault(); send(); } });
 
   // صور: تختار صور (أكتر من واحدة)، تظهر معاينة، ومتنزلش غير لما تدوس إرسال
@@ -285,7 +337,9 @@ function vRoom() {
   let rec = null, chunks = [], timer = null;
   const toggleRec = async () => {
     if (rec) { rec.stop(); return; }
-    if (!navigator.mediaDevices || !window.MediaRecorder) { note.textContent = 'المتصفح ده مش بيسجل صوت'; return; }
+    if (!window.isSecureContext) { note.textContent = 'التسجيل محتاج اتصال آمن (https). افتح اللينك من المتصفح مباشرة.'; return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { note.textContent = 'المتصفح ده مش بيدعم التسجيل. جرب Chrome أو Safari.'; return; }
+    if (!window.MediaRecorder) { note.textContent = 'المتصفح ده مش بيدعم تسجيل الصوت. جرب Chrome أو Safari.'; return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       rec = new MediaRecorder(stream); chunks = [];
@@ -307,12 +361,23 @@ function vRoom() {
       micBtn.classList.add('rec');
       timer = setInterval(() => { recSecs++; note.textContent = `بنسجل... ${recSecs} ثانية (دوس تاني عشان تبعت)`; if (recSecs >= 60) rec.stop(); }, 1000);
       note.textContent = 'بنسجل... 0 ثانية (دوس تاني عشان تبعت)';
-    } catch (e) { note.textContent = 'محتاج إذن المايك'; }
+    } catch (e) {
+      const n = (e && e.name) || '';
+      if (n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError') {
+        note.textContent = 'المايك مرفوض. من إعدادات المتصفح: الموقع ده -> المايك -> سماح وبعدين دوس المايك تاني. جوه تطبيق الأندرويد: إعدادات التطبيق -> الأذونات -> المايك -> سماح.';
+      } else if (n === 'NotFoundError' || n === 'DevicesNotFoundError') {
+        note.textContent = 'مفيش مايك موجود في الجهاز.';
+      } else if (n === 'NotReadableError' || n === 'TrackStartError') {
+        note.textContent = 'المايك مشغول بتطبيق تاني. اقفله وجرب تاني.';
+      } else {
+        note.textContent = 'مش قادر أفتح المايك (' + (n || 'خطأ') + ').';
+      }
+    }
   };
   let recSecs = 0;
 
   $app.append(bar(room.name, () => go('rooms'), h('button', { class: 'ib', onclick: () => go('details'), title: 'تفاصيل الغرفة' }, 'ⓘ')), main,
-    h('div', { class: 'composer' }, repBar, pv, h('div', { class: 'crow' }, ta, sendBtn, micBtn, clipBtn), fileInput, note));
+    h('div', { class: 'composer' }, repBar, pv, mentionBox, h('div', { class: 'crow' }, ta, sendBtn, micBtn, clipBtn), fileInput, note));
 
   (async () => {
     try { myName = (await api('GET', '/api/me')).name; } catch {}
