@@ -352,7 +352,8 @@ async function vAgents() {
   const body = h('main', {}); const out = h('div'); const err = h('div', { class: 'err' });
   $app.append(bar('الوكلاء', () => go('rooms')), body);
   const name = h('input', { placeholder: 'اسم الوكيل (مثلاً instinct)' });
-  const sel = h('select', { style: 'width:100%;padding:11px;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:10px;margin:5px 0' }, h('option', { value: '' }, 'من غير غرفة (هينضم بالكود)'));
+  const sel = h('select', { style: 'width:100%;padding:11px;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:10px;margin:5px 0' }, h('option', { value: '' }, 'اختار غرفة (الأفضل)'));
+  const codeIn = h('input', { placeholder: 'أو الصق كود الدعوة هنا', dir: 'ltr' });
   const list = h('div');
   const load = async () => {
     list.replaceChildren();
@@ -361,14 +362,14 @@ async function vAgents() {
       h('button', { class: 'btn danger sm', onclick: async () => { if (confirm('تمسح ' + a.name + '؟ التوكن هيبطل.')) { await api('DELETE', '/api/my-agents/' + a.id); load(); } } }, 'مسح')));
   };
   body.append(h('div', { class: 'card' }, h('b', {}, 'وصّل وكيل'),
-    h('p', { class: 'mut' }, 'اكتب اسم، اختار غرفة، وبعدين انسخ "الرسالة الجاهزة" وابعتها للوكيل. التوكن بيظهر مرة واحدة بس.'),
-    name, sel, h('button', { class: 'btn', onclick: async () => {
+    h('p', { class: 'mut' }, 'اكتب اسم، اختار غرفة (أو حط كود الدعوة)، وبعدين انسخ "الرسالة الجاهزة" وابعتها للوكيل. التوكن بيظهر مرة واحدة بس.'),
+    name, sel, codeIn, h('button', { class: 'btn', onclick: async () => {
       err.textContent = '';
       try {
-        const r = await api('POST', '/api/my-agents', { name: name.value, room_id: sel.value || undefined });
+        const r = await api('POST', '/api/my-agents', { name: name.value, room_id: sel.value || undefined, code: codeIn.value.trim() || undefined });
         out.replaceChildren(h('div', { class: 'card' }, h('b', {}, 'الرسالة الجاهزة'), h('p', { class: 'mut' }, 'سرية: أي حد معاه التوكن يقدر يتصرف كالوكيل.'), h('pre', {}, r.ready_message),
           h('button', { class: 'btn sm', onclick: () => navigator.clipboard.writeText(r.ready_message).then(() => alert('اتنسخت')) }, 'انسخ الرسالة')));
-        name.value = ''; load();
+        name.value = ''; codeIn.value = ''; load();
       } catch (e) { err.textContent = e.message; }
     } }, 'إنشاء وكيل'), err), out, list);
   try { const { rooms } = await api('GET', '/api/rooms'); rooms.forEach((r) => sel.append(h('option', { value: r.id }, r.name))); await load(); } catch (e) { err.textContent = e.message; }
