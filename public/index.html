@@ -191,9 +191,20 @@ function vRoom() {
   };
   const add = (m) => {
     last = Math.max(last, m.id);
+    if ([...box.children].some((c) => c.dataset.id === String(m.id))) return;
     const stick = scrollStick();
     box.append(bubble(m));
     if (stick) main.scrollTop = main.scrollHeight;
+  };
+  const optimistic = (body, rep, mediaEl) => {
+    const el = bubble({ id: 'tmp' + Date.now(), kind: 'user', sender_id: 0, sender_name: myName, body, ts: Date.now(),
+      reply_preview: rep ? { sender_name: rep.sender_name, body: rep.body || (rep.media ? (rep.media.type === 'image' ? '📷 صورة' : '🎤 رسالة صوتية') : '') } : null,
+      media: null, reactions: [] });
+    el.style.opacity = '0.55';
+    if (mediaEl) el.append(mediaEl);
+    box.append(el);
+    main.scrollTop = main.scrollHeight;
+    return el;
   };
   const refresh = async (id) => {
     const top = main.scrollTop, stick = scrollStick();
@@ -218,18 +229,26 @@ function vRoom() {
     const text = ta.value.trim();
     if (!text && !pending.length) { ta.focus(); return; }
     sendBtn.disabled = true;
+    const rep = reply;
+    const temps = [];
     try {
       if (pending.length) {
         const items = pending.splice(0);
         renderPv();
         for (let i = 0; i < items.length; i++) {
-          await post({ body: i === 0 ? text : '', reply_to: i === 0 && reply ? reply.id : undefined, media: { type: 'image', mime: 'image/jpeg', data: items[i].b64 } });
+          const el = optimistic(i === 0 ? text : '', i === 0 ? rep : null, h('img', { src: items[i].url, alt: 'صورة' }));
+          temps.push(el);
+          const m = await post({ body: i === 0 ? text : '', reply_to: i === 0 && rep ? rep.id : undefined, media: { type: 'image', mime: 'image/jpeg', data: items[i].b64 } });
+          el.remove(); if (m && m.id) add(m);
         }
       } else {
-        await post({ body: text, reply_to: reply ? reply.id : undefined });
+        const el = optimistic(text, rep, null);
+        temps.push(el);
+        const m = await post({ body: text, reply_to: rep ? rep.id : undefined });
+        el.remove(); if (m && m.id) add(m);
       }
       ta.value = ''; ta.style.height = 'auto'; setReply(null); note.textContent = '';
-    } catch (e) { note.textContent = e.message; }
+    } catch (e) { temps.forEach((t) => t.remove()); note.textContent = e.message; }
     sendBtn.disabled = false;
   };
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; });
@@ -244,7 +263,7 @@ function vRoom() {
       const c = document.createElement('canvas'); c.width = w; c.height = hh;
       c.getContext('2d').drawImage(img, 0, 0, w, hh);
       URL.revokeObjectURL(u);
-      res(c.toDataURL('image/jpeg', 0.82));
+      res(c.toDataURL('image/jpeg', 0.75));
     };
     img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('الصورة مش مقروءة')); };
     img.src = u;
