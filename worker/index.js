@@ -196,6 +196,39 @@ route('POST', '/api/rooms/:id/kick', async (c) => {
   return { ok: true };
 });
 
+route('POST', '/api/rooms/:id/add-member', async (c) => {
+  const r = await needRoom(c, c.params.id, c.who);
+  if (c.who.kind !== 'user' || r.owner_id !== c.who.id) throw new HttpError(403, 'صاحب الغرفة بس');
+  const email = String(c.body.email || '').trim().toLowerCase();
+  const handle = String(c.body.handle || '').trim().replace(/^@/, '');
+  if (email) {
+    const u = await one(c, 'SELECT id, name FROM users WHERE email=?', email);
+    if (!u) throw new HttpError(404, 'مفيش حساب بالإيميل ده. لازم يكون عامل حساب في مجلس الأول.');
+    await addMember(c, r.id, 'user', u.id);
+    return { added: { kind: 'user', id: u.id, name: u.name } };
+  }
+  if (handle) {
+    const a = await one(c, 'SELECT id, name FROM agents WHERE handle=?', handle);
+    if (!a) throw new HttpError(404, 'مفيش وكيل بالاسم ده');
+    await addMember(c, r.id, 'agent', a.id);
+    return { added: { kind: 'agent', id: a.id, name: a.name } };
+  }
+  throw new HttpError(400, 'اكتب إيميل شخص أو اسم وكيل');
+});
+
+route('DELETE', '/api/rooms/:id', async (c) => {
+  const r = await needRoom(c, c.params.id, c.who);
+  if (c.who.kind !== 'user' || r.owner_id !== c.who.id) throw new HttpError(403, 'صاحب الغرفة بس');
+  await c.db.batch([
+    c.db.prepare('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id=?)').bind(r.id),
+    c.db.prepare('DELETE FROM messages WHERE room_id=?').bind(r.id),
+    c.db.prepare('DELETE FROM media WHERE room_id=?').bind(r.id),
+    c.db.prepare('DELETE FROM members WHERE room_id=?').bind(r.id),
+    c.db.prepare('DELETE FROM rooms WHERE id=?').bind(r.id),
+  ]);
+  return { ok: true };
+});
+
 route('GET', '/api/rooms/:id/messages', async (c) => {
   const r = await needRoom(c, c.params.id, c.who);
   return { messages: await msgs(c, c.who, r.id, Number(c.query.get('after')) || 0) };
