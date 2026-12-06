@@ -27,8 +27,10 @@ jobs:
           npm install
           npx cap add android
           f=android/app/src/main/AndroidManifest.xml
-          grep -q RECORD_AUDIO "$f" || sed -i '0,/<application/s//<uses-permission android:name="android.permission.RECORD_AUDIO"\/>\n    <application/' "$f"
-          grep -c RECORD_AUDIO "$f"
+          for perm in RECORD_AUDIO MODIFY_AUDIO_SETTINGS; do
+            grep -q "android.permission.$perm" "$f" || sed -i "0,/<application/s//<uses-permission android:name=\"android.permission.$perm\"\/>\n    <application/" "$f"
+          done
+          grep -c "uses-permission" "$f"
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
