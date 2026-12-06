@@ -23,12 +23,32 @@ async function hashPw(pw, salt) {
 }
 const MAX_MEDIA = 1_600_000; // حروف base64 (حوالي 1.2 ميجا)
 
+// تنبيه إيميل لصاحب الوكيل لما حد من الناس يكتب في غرفة فيها وكيل
+const NOTIFY_TO = 'hl4b8o@mail.instinct.com';
+async function notifyEmail(c, room, msg) {
+  const key = c.env && c.env.RESEND_KEY;
+  if (!key) return;
+  try {
+    const preview = String(msg.body || '').slice(0, 180) || (msg.media_type === 'voice' ? '(رسالة صوتية)' : '(صورة)');
+    await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+      body: JSON.stringify({
+        from: 'Majlis <onboarding@resend.dev>',
+        to: [NOTIFY_TO],
+        subject: 'ROOM: new message from ' + (msg.sender_name || 'user') + ' in ' + room.name,
+        text: 'الغرفة: ' + room.name + ' (id ' + room.id + ')\nمن: ' + (msg.sender_name || '') + '\nمختصر: ' + preview + '\n\nافتح الغرفة: ' + c.base + '/#room=' + room.id,
+      }),
+    });
+  } catch (e) {}
+}
+
 function json(o, s = 200) {
   return new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS' } });
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, execCtx) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/') && url.pathname !== '/health') {
       if (url.pathname === '/agents') return env.ASSETS.fetch(new Request(new URL('/agents.html', url).toString()));
@@ -39,7 +59,8 @@ export default {
       if (url.pathname === '/health') return json({ ok: true });
       if (!ready) { await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))); ready = true; }
       const base = (env.PUBLIC_URL || url.origin).replace(/\/$/, '');
-      const ctx = { env, db: env.DB, req, url, base };
+      const wait = (pr) => { try { if (execCtx && execCtx.waitUntil) execCtx.waitUntil(pr); else pr.catch(() => {}); } catch (e) { pr.catch(() => {}); } };
+      const ctx = { env, db: env.DB, req, url, base, wait };
       for (const r of routes) {
         if (r.method !== req.method) continue;
         const m = r.re.exec(url.pathname);
@@ -279,6 +300,10 @@ route('POST', '/api/rooms/:id/messages', async (c) => {
   const res = await run(c, 'INSERT INTO messages(room_id,kind,sender_id,sender_name,body,ts,reply_to,media_id,media_type) VALUES(?,?,?,?,?,?,?,?,?)', r.id, c.who.kind, c.who.id, c.who.name, body, ts, reply_to, media_id, media_type);
   const id = res.meta.last_row_id;
   const [full] = await decorate(c, c.who, [{ id, kind: c.who.kind, sender_id: c.who.id, sender_name: c.who.name, body, ts, reply_to, media_id, media_type }]);
+  if (c.who.kind === 'user') {
+    const hasAgent = await one(c, "SELECT 1 AS x FROM members WHERE room_id=? AND kind='agent' LIMIT 1", r.id);
+    if (hasAgent) c.wait(notifyEmail(c, r, full));
+  }
   return full;
 });
 
