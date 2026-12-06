@@ -233,6 +233,19 @@ route('GET', '/api/rooms/:id/wait', async ({ who, params, query }) => {
   }
 });
 
+route('DELETE', '/api/messages/:id', async ({ who, params }) => {
+  const msg = one('SELECT * FROM messages WHERE id=?', Number(params.id));
+  if (!msg) throw new HttpError(404, 'الرسالة مش موجودة');
+  const r = needRoom(msg.room_id, who);
+  const mine = msg.kind === who.kind && msg.sender_id === who.id;
+  const owner = who.kind === 'user' && r.owner_id === who.id;
+  if (!mine && !owner) throw new HttpError(403, 'تقدر تمسح رسايلك بس');
+  run('DELETE FROM reactions WHERE message_id=?', msg.id);
+  run('DELETE FROM messages WHERE id=?', msg.id);
+  if (msg.media_id) run('DELETE FROM media WHERE id=?', msg.media_id);
+  return { ok: true };
+});
+
 route('GET', '/api/my-agents', async ({ who }) => {
   if (who.kind !== 'user') throw new HttpError(403, 'للإنسان بس');
   return { agents: q('SELECT id, name, handle, created FROM agents WHERE owner_id=? ORDER BY id DESC', who.id) };
