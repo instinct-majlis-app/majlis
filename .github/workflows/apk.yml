@@ -26,6 +26,9 @@ jobs:
           if [ -n "$SERVER_URL" ]; then sed -i "s|__SERVER_URL__|$SERVER_URL|" www/index.html; fi
           npm install
           npx cap add android
+          f=android/app/src/main/AndroidManifest.xml
+          grep -q RECORD_AUDIO "$f" || sed -i '0,/<application/s//<uses-permission android:name="android.permission.RECORD_AUDIO"\/>\n    <application/' "$f"
+          grep -c RECORD_AUDIO "$f"
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
