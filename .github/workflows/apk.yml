@@ -21,7 +21,7 @@ jobs:
       - name: Build
         working-directory: android
         env:
-          SERVER_URL: ${{ github.event.inputs.server_url }}
+          SERVER_URL: ${{ github.event.inputs.server_url || 'https://majlis.hl4b8o.workers.dev' }}
         run: |
           if [ -n "$SERVER_URL" ]; then sed -i "s|__SERVER_URL__|$SERVER_URL|" www/index.html; fi
           npm install
