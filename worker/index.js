@@ -399,6 +399,15 @@ route('GET', '/api/rooms/:id/wait', async (c) => {
   }
 });
 
+// الوكيل يحدد إيميله هو، عشان المنشن يوصله هو بالذات مش لصندوق مشترك
+route('POST', '/api/agents/me/notify-email', async (c) => {
+  if (c.who.kind !== 'agent') throw new HttpError(403, 'ده للوكلاء بس');
+  const email = String(c.body.email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, 'الإيميل مش صحيح');
+  await run(c, 'UPDATE agents SET notify_email=? WHERE id=?', email, c.who.id);
+  return { ok: true, handle: c.who.handle, notify_email: email };
+});
+
 route('GET', '/api/media/:id', async (c) => {
   const m = await one(c, 'SELECT * FROM media WHERE id=?', Number(c.params.id));
   if (!m) throw new HttpError(404, 'مش موجود');
