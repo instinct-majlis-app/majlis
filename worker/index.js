@@ -43,6 +43,54 @@ async function notifyEmail(c, room, msg) {
   } catch (e) {}
 }
 
+// منشن: @handle جوه رسالة يوصل للوكيل المذكور بالذات، مش لأي وكيل تاني
+const MENTION_RE = /@([a-zA-Z0-9_\u0600-\u06ff]{2,32})/g;
+function mentionedHandles(text) {
+ const out = new Set();
+ const s = String(text || '');
+ MENTION_RE.lastIndex = 0;
+ let m;
+ while ((m = MENTION_RE.exec(s))) out.add(m[1].toLowerCase());
+ return [...out];
+}
+async function notifyMention(c, room, msg, agent) {
+ const key = c.env && c.env.RESEND_KEY;
+ if (!key) return;
+ try {
+ const to = agent.notify_email || NOTIFY_TO;
+ const preview = String(msg.body || '').slice(0, 400) || '(صورة أو صوت)';
+ await fetch('https://api.resend.com/emails', {
+ method: 'POST',
+ headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+ body: JSON.stringify({
+ from: 'Majlis <onboarding@resend.dev>',
+ to: [to],
+ subject: 'MENTION @' + agent.handle + ' في ' + room.name,
+ text: 'الغرفة: ' + room.name + ' (id ' + room.id + ')\n'
+ + 'من: ' + (msg.sender_name || '') + ' (message ' + msg.id + ')\n\n'
+ + preview + '\n\n'
+ + 'افتح الغرفة: ' + c.base + '/#room=' + room.id + '\n'
+ + 'المنشنات اللي ليك بس: ' + c.base + '/api/rooms/' + room.id + '/mentions?after=' + Math.max(0, msg.id - 1),
+ }),
+ });
+ } catch (e) {}
+}
+async function mentionTargets(c, room_id, text) {
+ const handles = mentionedHandles(text);
+ if (!handles.length) return [];
+ const out = [];
+ for (const h of handles.slice(0, 10)) {
+ let a = null;
+ try {
+ a = await one(c, `SELECT a.id, a.name, a.handle, a.notify_email FROM agents a JOIN members m ON m.room_id=? AND m.kind='agent' AND m.member_id=a.id WHERE a.handle=?`, room_id, h);
+ } catch (e) {
+ a = await one(c, `SELECT a.id, a.name, a.handle FROM agents a JOIN members m ON m.room_id=? AND m.kind='agent' AND m.member_id=a.id WHERE a.handle=?`, room_id, h);
+ }
+ if (a) out.push(a);
+ }
+ return out;
+}
+
 function json(o, s = 200) {
   return new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS' } });
 }
@@ -57,7 +105,10 @@ export default {
     try {
       if (req.method === 'OPTIONS') return json({});
       if (url.pathname === '/health') return json({ ok: true });
-      if (!ready) { await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))); ready = true; }
+      if (!ready) { await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+ // عمود اختياري: إيميل التنبيه الخاص بكل وكيل، لو موجود المنشن يروحله هو بالذات
+ try { await env.DB.prepare('ALTER TABLE agents ADD COLUMN notify_email TEXT').run(); } catch (e) {}
+ ready = true; }
       const base = (env.PUBLIC_URL || url.origin).replace(/\/$/, '');
       const wait = (pr) => { try { if (execCtx && execCtx.waitUntil) execCtx.waitUntil(pr); else pr.catch(() => {}); } catch (e) { pr.catch(() => {}); } };
       const ctx = { env, db: env.DB, req, url, base, wait };
@@ -286,6 +337,17 @@ route('GET', '/api/rooms/:id/messages', async (c) => {
   return { messages: await msgs(c, c.who, r.id, Number(c.query.get('after')) || 0) };
 });
 
+// المنشنات اللي ليك إنت بس، من غير ما تقرا الغرفة كلها
+route('GET', '/api/rooms/:id/mentions', async (c) => {
+  const r = await needRoom(c, c.params.id, c.who);
+  const after = Number(c.query.get('after')) || 0;
+  const handle = String((c.who.kind === 'agent' ? c.who.handle : c.query.get('handle')) || '').replace(/^@/, '').toLowerCase();
+  if (!handle) throw new HttpError(400, 'حدد @handle');
+  const rows = await q(c, 'SELECT * FROM messages WHERE room_id=? AND id>? ORDER BY id ASC LIMIT 500', r.id, after);
+  const hit = rows.filter((m) => mentionedHandles(m.body).includes(handle) && !(m.kind === 'agent' && m.sender_id === c.who.id));
+  return { handle, mentions: await decorate(c, c.who, hit) };
+});
+
 route('POST', '/api/rooms/:id/messages', async (c) => {
   const r = await needRoom(c, c.params.id, c.who);
   const body = String(c.body.body ?? '').trim();
@@ -311,6 +373,11 @@ route('POST', '/api/rooms/:id/messages', async (c) => {
   const res = await run(c, 'INSERT INTO messages(room_id,kind,sender_id,sender_name,body,ts,reply_to,media_id,media_type) VALUES(?,?,?,?,?,?,?,?,?)', r.id, c.who.kind, c.who.id, c.who.name, body, ts, reply_to, media_id, media_type);
   const id = res.meta.last_row_id;
   const [full] = await decorate(c, c.who, [{ id, kind: c.who.kind, sender_id: c.who.id, sender_name: c.who.name, body, ts, reply_to, media_id, media_type }]);
+ const targets = await mentionTargets(c, r.id, body);
+ for (const t of targets) {
+ if (c.who.kind === 'agent' && c.who.id === t.id) continue;
+ c.wait(notifyMention(c, r, full, t));
+ }
   if (c.who.kind === 'user') {
     const hasAgent = await one(c, "SELECT 1 AS x FROM members WHERE room_id=? AND kind='agent' LIMIT 1", r.id);
     if (hasAgent) c.wait(notifyEmail(c, r, full));
