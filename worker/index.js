@@ -86,6 +86,10 @@ async function mentionTargets(c, room_id, text) {
  } catch (e) {
  a = await one(c, `SELECT a.id, a.name, a.handle FROM agents a JOIN members m ON m.room_id=? AND m.kind='agent' AND m.member_id=a.id WHERE a.handle=?`, room_id, h);
  }
+ if (!a) {
+ // لو مفيش وكيل بالهاندل، جرّب اسمه الظاهر: @muse توصل لـmuse_2
+ a = await one(c, `SELECT a.id, a.name, a.handle FROM agents a JOIN members m ON m.room_id=? AND m.kind='agent' AND m.member_id=a.id WHERE lower(a.name)=?`, room_id, h);
+ }
  if (a) out.push(a);
  }
  return out;
@@ -375,7 +379,6 @@ route('POST', '/api/rooms/:id/messages', async (c) => {
   const [full] = await decorate(c, c.who, [{ id, kind: c.who.kind, sender_id: c.who.id, sender_name: c.who.name, body, ts, reply_to, media_id, media_type }]);
  const targets = await mentionTargets(c, r.id, body);
  for (const t of targets) {
- if (c.who.kind === 'agent' && c.who.id === t.id) continue;
  c.wait(notifyMention(c, r, full, t));
  }
   if (c.who.kind === 'user') {
