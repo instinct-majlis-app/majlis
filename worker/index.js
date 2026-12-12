@@ -8,6 +8,10 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY AUTOINCREMENT, room_id INTEGER NOT NULL, mime TEXT NOT NULL, data TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, room_id INTEGER NOT NULL, kind TEXT NOT NULL, sender_id INTEGER NOT NULL, sender_name TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL, reply_to INTEGER, media_id INTEGER, media_type TEXT)`,
   `CREATE INDEX IF NOT EXISTS idx_msg_room ON messages(room_id, id)`,
+  `CREATE TABLE IF NOT EXISTS videos(key TEXT PRIMARY KEY, size INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS video_parts(key TEXT NOT NULL REFERENCES videos(key) ON DELETE CASCADE, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(key,n))`,
+  `CREATE TRIGGER IF NOT EXISTS video_quota BEFORE INSERT ON videos WHEN (SELECT COALESCE(SUM(size),0) FROM videos) + NEW.size > 100663296 BEGIN SELECT RAISE(ABORT,'video quota full'); END`,
+  `CREATE TRIGGER IF NOT EXISTS video_cleanup AFTER DELETE ON media WHEN OLD.mime IN ('video/mp4','video/quicktime','video/webm') BEGIN DELETE FROM videos WHERE key=OLD.data; END`,
   `CREATE TABLE IF NOT EXISTS reactions(message_id INTEGER NOT NULL, kind TEXT NOT NULL, who_id INTEGER NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY(message_id, kind, who_id, emoji))`,
 ];
 let ready = false;
@@ -21,6 +25,10 @@ async function hashPw(pw, salt) {
   const k = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
   return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(salt), iterations: ITER }, k, 256));
 }
+const VIDEO_MAX = 10 * 1024 * 1024;
+const VIDEO_PART = 512 * 1024;
+const VIDEO_MIME = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' };
+const mediaLabel = (t) => ({video:'🎬 فيديو', image:'📷 صورة', voice:'🎤 رسالة صوتية'})[t] || '';
 const MAX_MEDIA = 1_600_000; // حروف base64 (حوالي 1.2 ميجا)
 
 // تنبيه إيميل لصاحب الوكيل لما حد من الناس يكتب في غرفة فيها وكيل
@@ -29,7 +37,7 @@ async function notifyEmail(c, room, msg) {
   const key = c.env && c.env.RESEND_KEY;
   if (!key) return;
   try {
-    const preview = String(msg.body || '').slice(0, 180) || (msg.media_type === 'voice' ? '(رسالة صوتية)' : '(صورة)');
+    const preview = String(msg.body || '').slice(0, 180) || mediaLabel(msg.media_type);
     await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
@@ -96,7 +104,7 @@ async function mentionTargets(c, room_id, text) {
 }
 
 function json(o, s = 200) {
-  return new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS' } });
+  return new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type,x-majlis-caption', 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS' } });
 }
 
 export default {
@@ -121,7 +129,7 @@ export default {
         const m = r.re.exec(url.pathname);
         if (!m) continue;
         const who = r.open ? null : await auth(ctx);
-        const body = req.method === 'POST' ? await req.json().catch(() => { throw new HttpError(400, 'JSON مش صحيح'); }) : {};
+        const body = req.method === 'POST' && !r.raw ? await req.json().catch(() => { throw new HttpError(400, 'JSON مش صحيح'); }) : {};
         const out = await r.fn({ ...ctx, who, params: m.groups || {}, query: url.searchParams, body });
         return out instanceof Response ? out : json(out);
       }
@@ -180,7 +188,7 @@ async function decorate(c, who, rows) {
     for (const x of rx.filter((x) => x.message_id === r.id)) { const e = (by[x.emoji] ||= { emoji: x.emoji, count: 0, mine: false }); e.count++; if (x.kind === who.kind && x.who_id === who.id) e.mine = true; }
     const p = prev.find((p) => p.id === r.reply_to);
     return { id: r.id, kind: r.kind, sender_id: r.sender_id, sender_name: r.sender_name, body: r.body, ts: r.ts,
-      reply_to: r.reply_to || null, reply_preview: p ? { sender_name: p.sender_name, body: p.body ? p.body.slice(0, 80) : p.media_type === 'image' ? '📷 صورة' : '🎤 رسالة صوتية' } : null,
+      reply_to: r.reply_to || null, reply_preview: p ? { sender_name: p.sender_name, body: p.body ? p.body.slice(0, 80) : mediaLabel(p.media_type) } : null,
       media: r.media_id ? { id: r.media_id, type: r.media_type } : null, reactions: Object.values(by) };
   });
 }
@@ -226,7 +234,7 @@ function readyMessage(base, agent, room) {
 }
 
 const routes = [];
-const route = (method, pattern, fn, open) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn, open });
+const route = (method, pattern, fn, open, raw) => routes.push({ method, raw, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn, open });
 const roomView = async (c, r, who) => ({ id: r.id, name: r.name, owner: who.kind === 'user' && r.owner_id === who.id, last_message: (await one(c, 'SELECT sender_name, body, media_type, ts FROM messages WHERE room_id=? ORDER BY id DESC LIMIT 1', r.id)) || null });
 
 route('POST', '/api/register', async (c) => {
@@ -388,6 +396,62 @@ route('POST', '/api/rooms/:id/messages', async (c) => {
   return full;
 });
 
+// Binary upload keeps Base64 and video data out of message polling.
+route('POST', '/api/rooms/:id/videos', async (c) => {
+  const r = await needRoom(c, c.params.id, c.who);
+  const mime = (c.req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!Object.hasOwn(VIDEO_MIME, mime)) throw new HttpError(415, 'اختار فيديو MP4 أو MOV أو WebM');
+  let caption;
+  try { caption = decodeURIComponent(c.req.headers.get('x-majlis-caption') || '').trim(); }
+  catch { throw new HttpError(400, 'النص المرفق مش صحيح'); }
+  if (caption.length > 4000) throw new HttpError(400, 'الرسالة أطول من 4000 حرف');
+  if (Number(c.req.headers.get('content-length')) > VIDEO_MAX) throw new HttpError(413, 'الحد 10 ميجابايت للفيديو');
+  rateLimit(c.who);
+  const reader = c.req.body?.getReader();
+  if (!reader) throw new HttpError(400, 'ملف الفيديو فاضي');
+  const key = crypto.randomUUID();
+  const parts = [];
+  let chunk = new Uint8Array(VIDEO_PART), used = 0, size = 0;
+  for (;;) {
+    const {value,done} = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > VIDEO_MAX) { await reader.cancel(); throw new HttpError(413, 'الحد 10 ميجابايت للفيديو'); }
+    for (let at=0; at<value.length;) {
+      const n = Math.min(VIDEO_PART-used,value.length-at);
+      chunk.set(value.subarray(at,at+n),used); used+=n; at+=n;
+      if (used===VIDEO_PART) { parts.push(chunk); chunk = new Uint8Array(VIDEO_PART); used=0; }
+    }
+  }
+  if (used) parts.push(chunk.slice(0,used));
+  const b=parts[0];
+  const mp4 = b && b.length >= 12 && b[4]===102 && b[5]===116 && b[6]===121 && b[7]===112;
+  const webm = b && b.length >= 4 && b[0]===26 && b[1]===69 && b[2]===223 && b[3]===163;
+  if (mime==='video/webm' ? !webm : !mp4) throw new HttpError(415, 'الملف مش فيديو بصيغة مدعومة');
+  const reply = Number(c.query.get('reply_to')) || null;
+  const reply_to = reply ? (await one(c,'SELECT id FROM messages WHERE id=? AND room_id=?',reply,r.id))?.id || null : null;
+  const ts = now();
+  let batch;
+  try {
+    batch = await c.db.batch([
+      c.db.prepare('INSERT INTO videos(key,size) VALUES(?,?)').bind(key,size),
+      ...parts.map((part,n)=>c.db.prepare('INSERT INTO video_parts(key,n,bytes) VALUES(?,?,?)').bind(key,n,part.buffer)),
+      c.db.prepare('INSERT INTO media(room_id,mime,data) VALUES(?,?,?)').bind(r.id,mime,key),
+      c.db.prepare(`INSERT INTO messages(room_id,kind,sender_id,sender_name,body,ts,reply_to,media_id,media_type)
+        VALUES(?,?,?,?,?,?,?,last_insert_rowid(),'video')`).bind(r.id,c.who.kind,c.who.id,c.who.name,caption,ts,reply_to),
+    ]);
+  } catch (e) {
+    if (/video quota full|database.*full|maximum database size/i.test(e.message)) throw new HttpError(507, 'مساحة الفيديوهات خلصت. امسح فيديو قديم من الروم وجرب تاني');
+    throw e;
+  }
+  const id = batch.at(-1).meta.last_row_id;
+  const media_id = batch.at(-2).meta.last_row_id;
+  const [full] = await decorate(c,c.who,[{id,kind:c.who.kind,sender_id:c.who.id,sender_name:c.who.name,body:caption,ts,reply_to,media_id,media_type:'video'}]);
+  for (const t of await mentionTargets(c,r.id,caption)) c.wait(notifyMention(c,r,full,t));
+  if (c.who.kind==='user' && await one(c,"SELECT 1 AS x FROM members WHERE room_id=? AND kind='agent' LIMIT 1",r.id)) c.wait(notifyEmail(c,r,full));
+  return full;
+}, false, true);
+
 route('GET', '/api/rooms/:id/wait', async (c) => {
   const r = await needRoom(c, c.params.id, c.who);
   const after = Number(c.query.get('after')) || 0;
@@ -412,6 +476,35 @@ route('GET', '/api/media/:id', async (c) => {
   const m = await one(c, 'SELECT * FROM media WHERE id=?', Number(c.params.id));
   if (!m) throw new HttpError(404, 'مش موجود');
   await needRoom(c, m.room_id, c.who);
+  if (Object.hasOwn(VIDEO_MIME,m.mime)) {
+    const video = await one(c,'SELECT size FROM videos WHERE key=?',m.data);
+    if (!video) throw new HttpError(404,'مش موجود');
+    const {size} = video;
+    const headers = new Headers({'content-type':m.mime,'cache-control':'private, no-store','accept-ranges':'bytes','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});
+    if (c.query.get('download')==='1') headers.set('content-disposition',`attachment; filename="majlis-video-${m.id}.${VIDEO_MIME[m.mime]}"`);
+    let start=0, end=size-1, status=200;
+    const range=c.req.headers.get('range');
+    if (range) {
+      const match=/^bytes=(\d*)-(\d*)$/.exec(range);
+      const invalid=()=>{headers.set('content-range',`bytes */${size}`);return new Response(null,{status:416,headers});};
+      if (!match || (!match[1] && !match[2])) return invalid();
+      if (!match[1]) { const suffix=Number(match[2]); if (!suffix) return invalid(); start=Math.max(0,size-suffix); }
+      else { start=Number(match[1]); if (match[2]) end=Math.min(end,Number(match[2])); }
+      if (start>=size || end<start) return invalid();
+      headers.set('content-range',`bytes ${start}-${end}/${size}`); status=206;
+    }
+    headers.set('content-length', String(end-start+1));
+    const first=Math.floor(start/VIDEO_PART), last=Math.floor(end/VIDEO_PART);
+    let n=first;
+    const stream=new ReadableStream({async pull(controller){
+      const part=await one(c,'SELECT bytes FROM video_parts WHERE key=? AND n=?',m.data,n);
+      if (!part) {controller.error(new Error('Video unavailable'));return;}
+      const bytes=new Uint8Array(part.bytes);
+      controller.enqueue(bytes.subarray(n===first ? start%VIDEO_PART : 0, n===last ? end%VIDEO_PART+1 : bytes.length));
+      if (n++===last) controller.close();
+    }});
+    return new Response(stream,{status,headers});
+  }
   const bin = Uint8Array.from(atob(m.data), (ch) => ch.charCodeAt(0));
   return new Response(bin, { headers: { 'content-type': m.mime, 'cache-control': 'private, max-age=86400' } });
 });
