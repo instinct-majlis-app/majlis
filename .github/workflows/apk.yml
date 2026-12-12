@@ -26,11 +26,52 @@ jobs:
           if [ -n "$SERVER_URL" ]; then sed -i "s|__SERVER_URL__|$SERVER_URL|" www/index.html; fi
           npm install
           npx cap add android
+          cat > android/app/src/main/java/app/majlis/chat/MainActivity.java <<'JAVA'
+          package app.majlis.chat;
+
+          import android.app.DownloadManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import java.util.Objects;
+
+          public class MainActivity extends BridgeActivity {
+              @Override public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getBridge().getWebView().setDownloadListener((url, agent, disposition, mime, length) -> {
+                      Uri source = Uri.parse(url);
+                      Uri origin = Uri.parse(getBridge().getWebView().getUrl() == null ? "" : getBridge().getWebView().getUrl());
+                      if (!"https".equals(source.getScheme()) || !Objects.equals(source.getHost(), origin.getHost()) ||
+                          source.getPort() != origin.getPort() || source.getUserInfo() != null ||
+                          source.getPath() == null || !source.getPath().matches("/api/media/[0-9]+") ||
+                          !"1".equals(source.getQueryParameter("download"))) return;
+                      String id = source.getLastPathSegment();
+                      String ext = "video/quicktime".equals(mime) ? "mov" : "video/webm".equals(mime) ? "webm" : "mp4";
+                      String name = "majlis-video-" + id + "." + ext;
+                      try {
+                          DownloadManager.Request request = new DownloadManager.Request(source).setTitle(name)
+                              .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                              request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                          else request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+                          ((DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(request);
+                          Toast.makeText(this, "تحميل الفيديو بدأ", Toast.LENGTH_SHORT).show();
+                      } catch (Exception error) {
+                          Toast.makeText(this, "التحميل ما بدأش. جرّب من المتصفح.", Toast.LENGTH_LONG).show();
+                      }
+                  });
+              }
+          }
+          JAVA
           f=android/app/src/main/AndroidManifest.xml
           for perm in RECORD_AUDIO MODIFY_AUDIO_SETTINGS; do
             grep -q "android.permission.$perm" "$f" || sed -i "0,/<application/s//<uses-permission android:name=\"android.permission.$perm\"\/>\n    <application/" "$f"
           done
           grep -c "uses-permission" "$f"
+          sed -i -E "s/^([[:space:]]*versionCode )[0-9]+/\1${GITHUB_RUN_NUMBER}/; s/^([[:space:]]*versionName ).*/\1\"1.0.${GITHUB_RUN_NUMBER}\"/" android/app/build.gradle
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
