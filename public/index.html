@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#0f1115">
 <title>مجلس</title>
 <style>
@@ -30,6 +31,9 @@ input:focus,textarea:focus{outline:2px solid var(--ac);border-color:transparent}
 .m .n{font-size:12px;margin-bottom:2px;color:var(--mut)}.m.agent .n{color:var(--ag)}
 .m .t{font-size:11px;color:var(--mut);margin-top:3px;text-align:left}
 .m img{display:block;max-width:220px;max-height:260px;border-radius:10px;margin-top:4px}
+.m video{display:block;width:min(240px,65vw);max-height:60vh;aspect-ratio:4/5;object-fit:contain;background:#080b11;border-radius:10px;margin-top:4px}
+.dl{display:inline-block;margin-top:6px;color:inherit;font-size:13px;text-underline-offset:2px}
+.thumb video{display:block;width:64px;height:64px;object-fit:cover;background:#080b11;border-radius:10px}
 .m audio{display:block;width:220px;margin-top:4px}
 .q{border-inline-start:3px solid var(--ac);padding:4px 8px;margin-bottom:4px;background:rgba(124,156,255,.12);border-radius:8px;font-size:13px;display:block}
 .q b{display:block;font-size:10px;color:var(--mut);margin-bottom:1px}
@@ -101,6 +105,8 @@ const hhmm = (ts) => new Date(ts).toLocaleTimeString('ar-EG', { hour: '2-digit',
 function bar(title, back, ...actions) {
   return h('header', {}, back ? h('button', { class: 'ib', onclick: back, 'aria-label': 'رجوع' }, '→') : null, h('h1', {}, title), ...actions);
 }
+const VIDEO_MAX = 10 * 1024 * 1024;
+const mediaLabel = (kind) => ({image:'📷 صورة', voice:'🎤 رسالة صوتية', video:'🎬 فيديو'})[kind] || '';
 const mediaUrl = (id) => `/api/media/${id}?token=${encodeURIComponent(token || '')}`;
 function lightbox(src) {
   const ov = h('div', { style: 'position:fixed;inset:0;background:rgba(0,0,0,.94);z-index:99;display:flex;align-items:center;justify-content:center;padding:12px' });
@@ -166,7 +172,7 @@ async function vRooms() {
     const { rooms } = await api('GET', '/api/rooms');
     if (!rooms.length) list.append(h('p', { class: 'mut' }, 'لسه مفيش غرف. اعمل غرفة أو انضم بكود.'));
     for (const r of rooms) list.append(h('button', { class: 'card room', onclick: () => go('room', { room: r }) }, h('b', {}, r.name),
-      h('small', {}, r.last_message ? r.last_message.sender_name + ': ' + (r.last_message.body || (r.last_message.media_type === 'image' ? '📷 صورة' : '🎤 رسالة صوتية')) : 'مفيش رسائل')));
+      h('small', {}, r.last_message ? r.last_message.sender_name + ': ' + (r.last_message.body || mediaLabel(r.last_message.media_type)) : 'مفيش رسائل')));
   } catch (e) { err.textContent = e.message; }
 }
 
@@ -202,8 +208,8 @@ function vRoom() {
       onclick: (e) => { e.preventDefault(); e.stopPropagation(); insertMention(x); } }, (x.kind === 'agent' ? '🤖 ' : '👤 ') + '@' + (x.handle || x.name))));
   };
   const sendBtn = h('button', { class: 'cbtn send', 'aria-label': 'إرسال', onclick: () => send() }, svg(ICON.send));
-  const fileInput = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
-  const clipBtn = h('button', { class: 'cbtn', 'aria-label': 'صور', onclick: () => fileInput.click() }, svg(ICON.clip));
+  const fileInput = h('input', { type: 'file', accept: 'image/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm', multiple: true, hidden: true });
+  const clipBtn = h('button', { class: 'cbtn', 'aria-label': 'إرفاق صور أو فيديوهات', title: 'صور أو فيديوهات', onclick: () => fileInput.click() }, svg(ICON.clip));
   const micBtn = h('button', { class: 'cbtn', 'aria-label': 'تسجيل صوتي', onclick: () => toggleRec() }, svg(ICON.mic));
   const note = h('div', { class: 'mut', style: 'min-height:16px;font-size:12px' });
 
@@ -212,7 +218,7 @@ function vRoom() {
     repBar.hidden = !m;
     repBar.replaceChildren();
     if (!m) return;
-    repBar.append(h('b', {}, m.sender_name), h('span', {}, m.body ? m.body.slice(0, 70) : (m.media && m.media.type === 'image' ? '📷 صورة' : '🎤 رسالة صوتية')),
+    repBar.append(h('b', {}, m.sender_name), h('span', {}, m.body ? m.body.slice(0, 70) : mediaLabel(m.media?.type)),
       h('button', { 'aria-label': 'إلغاء الرد', onclick: () => setReply(null) }, '✕'));
   };
   const scrollStick = () => main.scrollHeight - main.scrollTop - main.clientHeight < 90;
@@ -226,6 +232,12 @@ function vRoom() {
     if (m.body) el.append(renderBody(m.body));
     if (m.media && m.media.type === 'image') el.append(h('img', { src: mediaUrl(m.media.id), alt: 'صورة', loading: 'lazy', onclick: (e) => { e.stopPropagation(); lightbox(mediaUrl(m.media.id)); } }));
     if (m.media && m.media.type === 'voice') el.append(h('audio', { controls: true, preload: 'none', src: mediaUrl(m.media.id), onclick: (e) => e.stopPropagation() }));
+    if (m.media?.type === 'video') {
+      const url = mediaUrl(m.media.id);
+      const video = h('video', {controls:true, playsinline:true, preload:'none', src:url, 'aria-label':'تشغيل الفيديو', onclick:e=>e.stopPropagation()});
+      video.addEventListener('error',()=>{ note.textContent = 'الفيديو مش بيتشغل على الجهاز ده. جرّب تحفظه أو اطلب MP4.'; });
+      el.append(video, h('a',{class:'dl',href:url+'&download=1',download:true,onclick:e=>e.stopPropagation()},'↓ تحميل الفيديو'));
+    }
     el.append(h('div', { class: 't' }, hhmm(m.ts)));
     const rx = h('div', { class: 'rx' });
     for (const r of m.reactions || []) rx.append(h('button', { class: r.mine ? 'mine' : '', onclick: (e) => { e.stopPropagation(); react(m.id, r.emoji); } }, r.emoji + ' ' + r.count));
@@ -250,7 +262,7 @@ function vRoom() {
   };
   const optimistic = (body, rep, mediaEl) => {
     const el = bubble({ id: 'tmp' + Date.now(), kind: 'user', sender_id: 0, sender_name: myName, body, ts: Date.now(),
-      reply_preview: rep ? { sender_name: rep.sender_name, body: rep.body || (rep.media ? (rep.media.type === 'image' ? '📷 صورة' : '🎤 رسالة صوتية') : '') } : null,
+      reply_preview: rep ? { sender_name: rep.sender_name, body: rep.body || mediaLabel(rep.media?.type) } : null,
       media: null, reactions: [] });
     el.style.opacity = '0.55';
     if (mediaEl) el.append(mediaEl);
@@ -271,37 +283,55 @@ function vRoom() {
 
   const post = (body) => api('POST', `/api/rooms/${room.id}/messages`, body);
   const pending = [];
+  const drop = (i) => { const [it] = pending.splice(i,1); if (it?.file) URL.revokeObjectURL(it.url); };
   const renderPv = () => {
     pv.replaceChildren();
     pv.hidden = pending.length === 0;
-    pending.forEach((it, i) => pv.append(h('div', { class: 'thumb' }, h('img', { src: it.url, alt: 'صورة' }),
-      h('button', { type: 'button', 'aria-label': 'شيل الصورة', onclick: () => { pending.splice(i, 1); renderPv(); } }, '✕'))));
+    pending.forEach((it,i) => pv.append(h('div',{class:'thumb'},
+      it.file ? h('video',{src:it.url, muted:true, playsinline:true, preload:'metadata', 'aria-label':'معاينة فيديو'}) : h('img',{src:it.url,alt:'صورة'}),
+      h('button',{type:'button',disabled:sendBtn.disabled,'aria-label':it.file?'شيل الفيديو':'شيل الصورة',onclick:()=>{drop(i);renderPv();}},'✕'))));
+  };
+  const postVideo = async (it,body,rep) => {
+    const params = new URLSearchParams();
+    if (rep) params.set('reply_to',rep.id);
+    const r = await fetch(`/api/rooms/${room.id}/videos?${params}`, {
+      method:'POST',headers:{'content-type':it.mime,'x-majlis-caption':encodeURIComponent(body),authorization:'Bearer '+token},body:it.file,
+    });
+    const j = await r.json().catch(()=>({}));
+    if (r.status===401 && token) logout();
+    if (!r.ok || !j.id) throw new Error(j.error || 'الفيديو ما اترفعش. جرّب تاني.');
+    return j;
   };
   const send = async () => {
     const text = ta.value.trim();
+    if (sendBtn.disabled || clipBtn.disabled) return;
     if (!text && !pending.length) { ta.focus(); return; }
-    sendBtn.disabled = true;
+    sendBtn.disabled = clipBtn.disabled = true;
+    ta.readOnly = true;
+    renderPv();
     const rep = reply;
-    const temps = [];
+    let tmp = null;
     try {
       if (pending.length) {
-        const items = pending.splice(0);
-        renderPv();
-        for (let i = 0; i < items.length; i++) {
-          const el = optimistic(i === 0 ? text : '', i === 0 ? rep : null, h('img', { src: items[i].url, alt: 'صورة' }));
-          temps.push(el);
-          const m = await post({ body: i === 0 ? text : '', reply_to: i === 0 && rep ? rep.id : undefined, media: { type: 'image', mime: 'image/jpeg', data: items[i].b64 } });
-          el.remove(); if (m && m.id) add(m);
+        let first = true;
+        while (pending.length) {
+          const it = pending[0], body = first ? text : '', ref = first ? rep : null;
+          if (it.file) note.textContent = 'الفيديو بيترفع…';
+          else tmp = optimistic(body,ref,h('img',{src:it.url,alt:'صورة'}));
+          const m = it.file ? await postVideo(it,body,ref) : await post({body,reply_to:ref?.id,media:{type:'image',mime:'image/jpeg',data:it.b64}});
+          tmp?.remove(); tmp=null; if (m?.id) add(m);
+          drop(0); renderPv();
+          if (first) { ta.value=''; ta.style.height='auto'; setReply(null); first=false; }
         }
       } else {
-        const el = optimistic(text, rep, null);
-        temps.push(el);
-        const m = await post({ body: text, reply_to: rep ? rep.id : undefined });
-        el.remove(); if (m && m.id) add(m);
+        tmp = optimistic(text,rep,null);
+        const m = await post({body:text,reply_to:rep?.id});
+        tmp.remove(); tmp=null; if (m?.id) add(m);
+        ta.value=''; ta.style.height='auto'; setReply(null);
       }
-      ta.value = ''; ta.style.height = 'auto'; setReply(null); note.textContent = '';
-    } catch (e) { temps.forEach((t) => t.remove()); note.textContent = e.message; }
-    sendBtn.disabled = false;
+      note.textContent = '';
+    } catch(e) { tmp?.remove(); note.textContent=e.message; }
+    finally { sendBtn.disabled=clipBtn.disabled=false; ta.readOnly=false; renderPv(); }
   };
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; updateMentions(); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 720) { e.preventDefault(); send(); } });
@@ -325,8 +355,19 @@ function vRoom() {
     fileInput.value = '';
     if (!files.length) return;
     clipBtn.disabled = true;
+    note.textContent = '';
     for (const f of files) {
-      try { const url = await resize(f); pending.push({ b64: url.split(',')[1], url }); renderPv(); }
+      try {
+        const ext = f.name.split('.').pop().toLowerCase();
+        const mime = ({mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm'})[ext] || f.type;
+        if (['video/mp4','video/quicktime','video/webm'].includes(mime)) {
+          if (f.size > VIDEO_MAX) throw new Error('الحد 10 ميجابايت للفيديو');
+          if (!f.size) throw new Error('ملف الفيديو فاضي');
+          pending.push({file:f,mime,url:URL.createObjectURL(f)});
+        } else if (f.type.startsWith('video/')) throw new Error('اختار فيديو MP4 أو MOV أو WebM');
+        else { const url = await resize(f); pending.push({b64:url.split(',')[1],url}); }
+        renderPv();
+      }
       catch (e) { note.textContent = e.message; }
     }
     clipBtn.disabled = false;
