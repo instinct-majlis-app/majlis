@@ -73,6 +73,8 @@ jobs:
           grep -c "uses-permission" "$f"
           sed -i -E "s/^([[:space:]]*versionCode )[0-9]+/\1${GITHUB_RUN_NUMBER}/; s/^([[:space:]]*versionName ).*/\1\"1.0.${GITHUB_RUN_NUMBER}\"/" android/app/build.gradle
           npx cap sync android
+          # Use Google's Maven Central mirror for the existing dependencies if the runner cannot reach Central reliably.
+          find android -name '*.gradle' -type f -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }; mavenCentral()|' {} +
           cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
